@@ -204,6 +204,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     #[inline(always)]
     fn advance_apc<P: Perform>(&mut self, performer: &mut P, byte: u8) {
         match byte {
+            // BEL terminates the APC string (Kitty graphics protocol and xterm extension).
+            0x07 => {
+                performer.apc_end();
+                self.state = State::Ground;
+            },
             // CAN/SUB abort the string, then execute as usual.
             0x18 | 0x1A => {
                 performer.apc_end();
@@ -1755,6 +1760,18 @@ mod tests {
         let mut parser = Parser::new();
 
         parser.advance(&mut dispatcher, b"\x1b_GTEST\x9c");
+
+        assert_eq!(apc_events(&dispatcher.dispatched), expected_apc_events(PAYLOAD));
+    }
+
+    #[test]
+    fn apc_terminated_by_bel() {
+        const PAYLOAD: &[u8] = b"GTEST";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        parser.advance(&mut dispatcher, b"\x1b_GTEST\x07");
 
         assert_eq!(apc_events(&dispatcher.dispatched), expected_apc_events(PAYLOAD));
     }
