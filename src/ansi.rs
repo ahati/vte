@@ -705,6 +705,9 @@ pub trait Handler {
     /// Report text area size in pixels.
     fn text_area_size_pixels(&mut self) {}
 
+    /// Report the size of a single cell in pixels.
+    fn cell_size_pixels(&mut self) {}
+
     /// Report text area size in characters.
     fn text_area_size_chars(&mut self) {}
 
@@ -1783,6 +1786,7 @@ where
             ('T', []) => handler.scroll_down(next_param_or(1) as usize),
             ('t', []) => match next_param_or(1) as usize {
                 14 => handler.text_area_size_pixels(),
+                16 => handler.cell_size_pixels(),
                 18 => handler.text_area_size_chars(),
                 22 => handler.push_title(),
                 23 => handler.pop_title(),
@@ -2174,6 +2178,38 @@ mod tests {
         parser.advance(&mut handler, bytes);
 
         assert!(handler.identity_reported);
+    }
+
+    #[test]
+    fn parse_cell_size_pixels_csi() {
+        struct CellSizeHandler {
+            cell_size_queries: usize,
+            text_area_pixel_queries: usize,
+        }
+
+        impl Handler for CellSizeHandler {
+            fn cell_size_pixels(&mut self) {
+                self.cell_size_queries += 1;
+            }
+
+            fn text_area_size_pixels(&mut self) {
+                self.text_area_pixel_queries += 1;
+            }
+        }
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = CellSizeHandler { cell_size_queries: 0, text_area_pixel_queries: 0 };
+
+        parser.advance(&mut handler, &[0x1B, b'[', b'1', b'6', b't']);
+
+        assert_eq!(handler.cell_size_queries, 1);
+        assert_eq!(handler.text_area_pixel_queries, 0);
+
+        // The neighbouring window operations stay routed to their own hooks.
+        parser.advance(&mut handler, &[0x1B, b'[', b'1', b'4', b't']);
+
+        assert_eq!(handler.cell_size_queries, 1);
+        assert_eq!(handler.text_area_pixel_queries, 1);
     }
 
     #[test]
