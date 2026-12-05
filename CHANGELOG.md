@@ -3,15 +3,50 @@ CHANGELOG
 
 ## Unreleased
 
+- Added `Parser::is_idle` to check whether the parser is neither in an escape,
+    nor a UTF-8 sequence
+- Fix parsing of UTF-8 graphemes split across `Parser::advance` calls
+
+## 0.15.0
+
+- Support `CSI ? 5 W` to reset tabs stops to every 8th column
+- Replaced `no_std` with a new `std` feature
+- Changed default features to include `std`
+
+## 0.14.1
+
+- Crash when partial advance buffer stopped inside some grapheme boundaries
+
+## 0.14.0
+
+- `Parser::advance` now takes byte slices, instead of individual bytes
+- `Parser::advance_until_terminated` allows premature termination,
+    by checking for `Perform::terminated` after each dispatch
+
+## 0.13.1
+
+- Add SCP control support
+- Improve SGR performance
+
+## 0.13.0
+
+- Reexport `cursor_icon` crate in `ansi`
+- Split-out private modes from `Mode` into `PrivateMode`
+- Add `unset_private_mode` and `set_private_mode`
+- Add `report_mode` and `report_private_mode` to handle DECRPM/DECRQM
+
+## 0.12.0
+
 - Add support for OSC 22
 - Add support for kitty keyboard protocol
+- Add support for XTerm's modifyOtherKeys protocol
 
 ## 0.11.1
 
 - Minimum rust version has been bumped to 1.62.1
-- Support for ANSI terminal stream parsing under the `ansi` feature.
+- Support for ANSI terminal stream parsing under the `ansi` feature
 - Addition of the `serde` feature which derives `Serialize` and `Deserialize`
-  for the types provided in the `ansi` module.
+    for the types provided in the `ansi` module
 
 ## 0.11.0
 
@@ -63,7 +98,7 @@ CHANGELOG
 ## 0.3.3
 
 - Fix off-by-one error in CSI parsing when params list was at max length
-  (previously caused a panic).
+    (previously caused a panic)
 - Support no_std
 
 ## 0.2.0
@@ -71,4 +106,4 @@ CHANGELOG
 - Removes `osc_start`, `osc_put`, and `osc_end`
 - Adds `osc_dispatch` which simply receives a list of parameters
 - Removes `byte: u8` parameter from `hook` and `unhook` because it's always
-  zero.
+    zero
