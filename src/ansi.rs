@@ -684,6 +684,15 @@ pub trait Handler {
     /// Load data from clipboard.
     fn clipboard_load(&mut self, _: u8, _: &str) {}
 
+    /// Handle an OSC sequence the dispatcher does not implement.
+    ///
+    /// `params` holds the raw `;`-separated body of the sequence, with the
+    /// OSC number at `params[0]`. `bell_terminated` reports whether the
+    /// sequence ended with BEL instead of ST. Extensions that piggyback on
+    /// previously unknown OSC numbers are dispatched from here, keeping
+    /// this crate free of their syntax and semantics.
+    fn unhandled_osc(&mut self, _: &[&[u8]], _: bool) {}
+
     /// Run the decaln routine.
     fn decaln(&mut self) {}
 
@@ -695,6 +704,9 @@ pub trait Handler {
 
     /// Report text area size in pixels.
     fn text_area_size_pixels(&mut self) {}
+
+    /// Report the size of a single cell in pixels.
+    fn cell_size_pixels(&mut self) {}
 
     /// Report text area size in characters.
     fn text_area_size_chars(&mut self) {}
@@ -731,6 +743,18 @@ pub trait Handler {
 
     // Set SCP control.
     fn set_scp(&mut self, _char_path: ScpCharPath, _update_mode: ScpUpdateMode) {}
+
+    /// Invoked when an APC (`ESC _`) string starts.
+    ///
+    /// Each payload byte is subsequently delivered to [`Handler::apc_put`], and
+    /// [`Handler::apc_end`] is called exactly once when the string ends.
+    fn apc_start(&mut self) {}
+
+    /// Pass a byte of an APC string started by [`Handler::apc_start`].
+    fn apc_put(&mut self, _byte: u8) {}
+
+    /// Invoked when the APC string started by [`Handler::apc_start`] ends.
+    fn apc_end(&mut self) {}
 
     /// Set or clear the current directory.
     ///
@@ -917,6 +941,7 @@ impl PrivateMode {
             1005 => Self::Named(NamedPrivateMode::Utf8Mouse),
             1006 => Self::Named(NamedPrivateMode::SgrMouse),
             1007 => Self::Named(NamedPrivateMode::AlternateScroll),
+            1016 => Self::Named(NamedPrivateMode::SgrPixelMouse),
             1042 => Self::Named(NamedPrivateMode::UrgencyHints),
             1049 => Self::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor),
             2004 => Self::Named(NamedPrivateMode::BracketedPaste),
@@ -967,6 +992,7 @@ pub enum NamedPrivateMode {
     Utf8Mouse = 1005,
     SgrMouse = 1006,
     AlternateScroll = 1007,
+    SgrPixelMouse = 1016,
     UrgencyHints = 1042,
     SwapScreenAndSetRestoreCursor = 1049,
     BracketedPaste = 2004,
@@ -1333,6 +1359,21 @@ where
     }
 
     #[inline]
+    fn apc_start(&mut self) {
+        self.handler.apc_start();
+    }
+
+    #[inline]
+    fn apc_put(&mut self, byte: u8) {
+        self.handler.apc_put(byte);
+    }
+
+    #[inline]
+    fn apc_end(&mut self) {
+        self.handler.apc_end();
+    }
+
+    #[inline]
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
@@ -1541,7 +1582,10 @@ where
             // Reset text cursor color.
             b"112" => self.handler.reset_color(NamedColor::Cursor as usize),
 
-            _ => unhandled(params),
+            _ => {
+                unhandled(params);
+                self.handler.unhandled_osc(params, bell_terminated);
+            },
         }
     }
 
@@ -1759,6 +1803,7 @@ where
             ('T', []) => handler.scroll_down(next_param_or(1) as usize),
             ('t', []) => match next_param_or(1) as usize {
                 14 => handler.text_area_size_pixels(),
+                16 => handler.cell_size_pixels(),
                 18 => handler.text_area_size_chars(),
                 22 => handler.push_title(),
                 23 => handler.pop_title(),
@@ -2156,6 +2201,38 @@ mod tests {
         parser.advance(&mut handler, bytes);
 
         assert!(handler.identity_reported);
+    }
+
+    #[test]
+    fn parse_cell_size_pixels_csi() {
+        struct CellSizeHandler {
+            cell_size_queries: usize,
+            text_area_pixel_queries: usize,
+        }
+
+        impl Handler for CellSizeHandler {
+            fn cell_size_pixels(&mut self) {
+                self.cell_size_queries += 1;
+            }
+
+            fn text_area_size_pixels(&mut self) {
+                self.text_area_pixel_queries += 1;
+            }
+        }
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = CellSizeHandler { cell_size_queries: 0, text_area_pixel_queries: 0 };
+
+        parser.advance(&mut handler, &[0x1B, b'[', b'1', b'6', b't']);
+
+        assert_eq!(handler.cell_size_queries, 1);
+        assert_eq!(handler.text_area_pixel_queries, 0);
+
+        // The neighbouring window operations stay routed to their own hooks.
+        parser.advance(&mut handler, &[0x1B, b'[', b'1', b'4', b't']);
+
+        assert_eq!(handler.cell_size_queries, 1);
+        assert_eq!(handler.text_area_pixel_queries, 1);
     }
 
     #[test]
