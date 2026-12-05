@@ -755,6 +755,11 @@ pub trait Handler {
 
     /// Invoked when the APC string started by [`Handler::apc_start`] ends.
     fn apc_end(&mut self) {}
+
+    /// Set or clear the current directory.
+    ///
+    /// The `url` argument is a `file:` URL.
+    fn set_cwd(&mut self, _url: Option<&str>) {}
 }
 
 bitflags! {
@@ -1407,7 +1412,7 @@ where
 
             // Set color index.
             b"4" => {
-                if params.len() <= 1 || params.len() % 2 == 0 {
+                if params.len() <= 1 || params.len().is_multiple_of(2) {
                     unhandled(params);
                     return;
                 }
@@ -1429,6 +1434,19 @@ where
                     } else {
                         unhandled(params);
                     }
+                }
+            },
+
+            // Current directory.
+            b"7" if params.len() >= 2 => {
+                if params[1].is_empty() {
+                    self.handler.set_cwd(None);
+                } else if let Ok(url) = str::from_utf8(params[1])
+                    && url.starts_with("file:")
+                {
+                    self.handler.set_cwd(Some(url));
+                } else {
+                    unhandled(params);
                 }
             },
 
@@ -1464,35 +1482,34 @@ where
 
             // Get/set Foreground, Background, Cursor colors.
             b"10" | b"11" | b"12" => {
-                if params.len() >= 2 {
-                    if let Some(mut dynamic_code) = parse_number(params[0]) {
-                        for param in &params[1..] {
-                            // 10 is the first dynamic color, also the
-                            // foreground.
-                            let offset = dynamic_code as usize - 10;
-                            let index = NamedColor::Foreground as usize + offset;
+                if params.len() >= 2
+                    && let Some(mut dynamic_code) = parse_number(params[0])
+                {
+                    for param in &params[1..] {
+                        // 10 is the first dynamic color, also the foreground.
+                        let offset = dynamic_code as usize - 10;
+                        let index = NamedColor::Foreground as usize + offset;
 
-                            // End of setting dynamic colors.
-                            if index > NamedColor::Cursor as usize {
-                                unhandled(params);
-                                break;
-                            }
-
-                            if let Some(color) = xparse_color(param) {
-                                self.handler.set_color(index, color);
-                            } else if param == b"?" {
-                                self.handler.dynamic_color_sequence(
-                                    dynamic_code.to_string(),
-                                    index,
-                                    terminator,
-                                );
-                            } else {
-                                unhandled(params);
-                            }
-                            dynamic_code += 1;
+                        // End of setting dynamic colors.
+                        if index > NamedColor::Cursor as usize {
+                            unhandled(params);
+                            break;
                         }
-                        return;
+
+                        if let Some(color) = xparse_color(param) {
+                            self.handler.set_color(index, color);
+                        } else if param == b"?" {
+                            self.handler.dynamic_color_sequence(
+                                dynamic_code.to_string(),
+                                index,
+                                terminator,
+                            );
+                        } else {
+                            unhandled(params);
+                        }
+                        dynamic_code += 1;
                     }
+                    return;
                 }
                 unhandled(params);
             },
@@ -2096,6 +2113,7 @@ mod tests {
         identity_reported: bool,
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
+        cwd: Option<String>,
     }
 
     impl Handler for MockHandler {
@@ -2127,6 +2145,10 @@ mod tests {
         fn reset_color(&mut self, index: usize) {
             self.reset_colors.push(index)
         }
+
+        fn set_cwd(&mut self, cwd: Option<&str>) {
+            self.cwd = cwd.map(str::to_string);
+        }
     }
 
     impl Default for MockHandler {
@@ -2138,6 +2160,7 @@ mod tests {
                 identity_reported: false,
                 color: None,
                 reset_colors: Vec::new(),
+                cwd: None,
             }
         }
     }
@@ -2536,5 +2559,55 @@ mod tests {
         let rgb1 = Rgb { r: 0x12, g: 0x34, b: 0x56 };
         let rgb2 = Rgb { r: 0xFE, g: 0xDC, b: 0xBA };
         assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn parse_osc7_set_cwd() {
+        let bytes: &[u8] = b"\x1b]7;file://host/path\x1b\\";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+
+        parser.advance(&mut handler, bytes);
+
+        assert_eq!(handler.cwd, Some("file://host/path".to_string()));
+    }
+
+    #[test]
+    fn parse_osc7_set_cwd_ignore_nonfile_url() {
+        let bytes: &[u8] = b"\x1b]7;https://host/path\x1b\\";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+        handler.cwd = Some("unmodified".to_string());
+
+        parser.advance(&mut handler, bytes);
+
+        assert_eq!(handler.cwd, Some("unmodified".to_string()));
+    }
+
+    #[test]
+    fn parse_osc7_set_cwd_with_extra_parameter() {
+        let bytes: &[u8] = b"\x1b]7;file://host/path;extra\x1b\\";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+
+        parser.advance(&mut handler, bytes);
+
+        assert_eq!(handler.cwd, Some("file://host/path".to_string()));
+    }
+
+    #[test]
+    fn parse_osc7_clear_cwd() {
+        let bytes: &[u8] = b"\x1b]7;\x1b\\";
+
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MockHandler::default();
+        handler.cwd = Some("file://host/path".to_string());
+
+        parser.advance(&mut handler, bytes);
+
+        assert!(handler.cwd.is_none());
     }
 }
